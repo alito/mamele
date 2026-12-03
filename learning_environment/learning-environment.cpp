@@ -55,11 +55,11 @@ static le_state state;
 
 static le_frame_buffer frame_buffer = {0,0,nullptr};
 static le_memory_t *memory = nullptr;
+static u8 *score_buffer = nullptr;
 
 
 static int wait_frames = WAIT_FRAMES;
-static int video_buffer_byte_length = 0;
-static int le_video_mode = LE_VIDEO_MODE_BGRA;
+static int frame_skip = 0;
 
 static le_score_memory_description score_memory_description;
 static le_gameover game_over;
@@ -102,7 +102,6 @@ static inline void copy_from_memory (running_machine &machine, const string &cpu
 /* Read the current score */
 static int get_current_score(running_machine &machine) {
 	int score = 0;
-	static u8 *score_buffer = nullptr;
 
 	if (score_memory_description.encoding == LE_ENCODING_INVALID) return 0;
 
@@ -360,6 +359,8 @@ int le_init(const running_machine &machine)
 	error_message = dlerror();
 	if (error_message) {
 		cerr << "Could not find " LE_GET_FUNCTIONS_NAME " symbol in " << le_library << ": " << error_message << endl;
+		dlclose(le_lib_handle);
+		le_lib_handle = nullptr;
 		return 1;
 	}
 	/*fprintf(stderr,"About to call function\n");*/
@@ -388,24 +389,39 @@ int le_init(const running_machine &machine)
 	return 0;
 }
 
-/* Called when MAME is exiting */
+/* Release agent resources and restore startup state when the machine exits. */
 void le_close_display (const running_machine &machine)
 {
-
-	// cerr << "close display called" << endl;
-
 	/* Let the agent code know that we are exiting if they have such a function defined */
 	if (le_finish_game) (*le_finish_game)();
 
-	if (frame_buffer.buffer) {
-		free(frame_buffer.buffer);
-		frame_buffer.buffer = NULL;
-	}
+	// Agent callbacks belong to the library being unloaded.
+	le_start_game = nullptr;
+	le_finish_game = nullptr;
+	le_update_state = nullptr;
+	le_get_actions = nullptr;
+	le_check_reset = nullptr;
+	le_consume_memory = nullptr;
 	if (le_lib_handle) {
 		dlclose(le_lib_handle);
+		le_lib_handle = nullptr;
 	}
 
-	// cerr << "LE close" << endl;
+	free(frame_buffer.buffer);
+	frame_buffer = {};
+	free(score_buffer);
+	score_buffer = nullptr;
+	while (memory) {
+		le_memory_t *next = memory->next;
+		free(memory->content);
+		free(memory);
+		memory = next;
+	}
+
+	state = {};
+	g_initialised_input = false;
+	wait_frames = WAIT_FRAMES;
+	frame_skip = 0;
 }
 
 
@@ -416,9 +432,6 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 	int game_over;
 	le_game_info game_info;
 
-	static bool initialised_buffer = false;
-	static int frame_skip = 0;
-	static int frame_count = 0;
 	const s32 width = bitmap.width();
 	const s32 height = bitmap.height();
 
@@ -435,45 +448,32 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		g_initialised_input = true;
 	} 
 
-	if (!initialised_buffer) {
-		initialised_buffer = true;
-
-		//cerr << "at open: " << width << " x " << height << endl;
-
+	if (!frame_buffer.buffer) {
 		if (le_start_game) {
 			game_info.game_name = machine.system().name;
 			game_info.width = width;
 			game_info.height = height;
 
 			// buttons actually used
-			for (int button_index=0; button_index < LE_TOTAL_BUTTONS; button_index++) {
-				game_info.buttons_used[button_index] = used_buttons[g_player-1][button_index];
+			for (int button_index = 0; button_index < LE_TOTAL_BUTTONS; button_index++) {
+				game_info.buttons_used[button_index] = used_buttons[g_player - 1][button_index];
 			}
 
 			// Tell the agent we are starting a game. Give it the game info, and ask what encoding they want
 			// the video frame sent as (even though they don't really have a choice at the moment)
-			le_video_mode = (*le_start_game) (&game_info);
-			if (le_video_mode != LE_VIDEO_MODE_BGRA) {
+			if ((*le_start_game)(&game_info) != LE_VIDEO_MODE_BGRA) {
 				cerr << "Modes other than BGRA have not been implemented yet!" << endl;
 				exit(1);
 			}
 		}
 
-		switch (le_video_mode) {
-		case LE_VIDEO_MODE_RGB:
-			video_buffer_byte_length = sizeof(unsigned char) * 3 * width * height;
-			break;
-		case LE_VIDEO_MODE_BGRA:
-		default:
-			video_buffer_byte_length = sizeof(unsigned char) * 4 * width * height;
+		frame_buffer.buffer = static_cast<unsigned char *>(malloc(sizeof(unsigned char) * 4 * width * height));
+		if (!frame_buffer.buffer) {
+			fatalerror("Could not allocate learning environment frame buffer for %dx%d\n", width, height);
 		}
-
-		frame_buffer.buffer = (unsigned char *) malloc(video_buffer_byte_length);
 		frame_buffer.width = width;
 		frame_buffer.height = height;
-	}	
-
-	frame_count++;
+	}
 
 	/* If we are meant to skip more frames, quit now */
 	if (--frame_skip >= 0) {
