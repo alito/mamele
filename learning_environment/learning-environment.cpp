@@ -415,11 +415,12 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 	int current_score;
 	int game_over;
 	le_game_info game_info;
-	s32 width, height;
 
 	static bool initialised_buffer = false;
 	static int frame_skip = 0;
 	static int frame_count = 0;
+	const s32 width = bitmap.width();
+	const s32 height = bitmap.height();
 
 	// machine isn't properly initialised in mame the first few times this is called
 	if (wait_frames > 0) {
@@ -433,9 +434,6 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		initialise_input(machine);
 		g_initialised_input = true;
 	} 
-
-	width = bitmap.width();
-	height = bitmap.height();
 
 	if (!initialised_buffer) {
 		initialised_buffer = true;
@@ -483,6 +481,12 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		process_events(machine);
 		return;
 	}
+
+	if (width != frame_buffer.width || height != frame_buffer.height) {
+		fatalerror("Frame size changed from %dx%d to %dx%d. Learning environment can't handle that\n",
+			frame_buffer.width, frame_buffer.height, width, height);
+	}
+
 
 	/* copy the contents of the bitmap to the framebuffer pointer we are going to pass around */
 	/* We are copying in the same format that it comes in, one full pixel at a time */
