@@ -17,8 +17,8 @@
 # NOWERROR = 1
 # IGNORE_GIT = 1
 
-#Enable the learning environment
-LEARNING_ENVIRONMENT = 1
+# Build MAMELE by default. Set LEARNING_ENVIRONMENT=0 for plain MAME.
+LEARNING_ENVIRONMENT ?= 1
 
 # TARGET = mame
 # SUBTARGET = tiny
@@ -601,8 +601,11 @@ endif
 endif
 endif
 
-ifdef LEARNING_ENVIRONMENT
+ifneq ($(filter-out 0,$(LEARNING_ENVIRONMENT)),)
 PARAMS += --with-learning-environment
+MAMELE_ENABLED := 1
+else
+MAMELE_ENABLED := 0
 endif
 
 ifdef TOOLS
@@ -908,6 +911,7 @@ SCRIPTS = scripts/genie.lua \
 	scripts/toolchain.lua \
 	scripts/src/osd/modules.lua \
 	scripts/src/learningenvironment.lua \
+	$(MAMELE_CONFIG) \
 	$(wildcard src/osd/$(OSD)/$(OSD).mak) \
 	$(wildcard src/$(TARGET)/$(SUBTARGET_FULL).mak)
 
@@ -959,6 +963,8 @@ else
 endif
 
 GENDIR = $(BUILDDIR)/generated
+MAMELE_CONFIG := $(GENDIR)/emu/mameleconfig.h
+MAMELE_CONFIG_LINE := \#define MAMELE_ENABLED $(MAMELE_ENABLED)
 
 # all sources are under the src/ directory
 SRC = src
@@ -1047,8 +1053,10 @@ endif
 
 ifeq (posix,$(SHELLTYPE))
 OLD_GIT_VERSION := $(shell cat $(GENDIR)/git_desc 2> /dev/null)
+OLD_MAMELE_CONFIG := $(shell cat "$(MAMELE_CONFIG)" 2> /dev/null)
 else
 OLD_GIT_VERSION := $(shell cat $(GENDIR)/git_desc 2> NUL)
+OLD_MAMELE_CONFIG := $(shell type "$(subst /,\,$(MAMELE_CONFIG))" 2> NUL)
 endif
 ifneq ($(IGNORE_GIT),1)
 NEW_GIT_VERSION := $(shell git describe --dirty)
@@ -1508,6 +1516,19 @@ generate: \
 		$(patsubst %.po,%.mo,$(call rwildcard, language/, *.po)) \
 		$(patsubst $(SRC)/%.lay,$(GENDIR)/%.lh,$(LAYOUTS))
 
+# Changing the feature switch must regenerate the projects and recompile the hooks.
+ifneq ($(strip $(OLD_MAMELE_CONFIG)),$(MAMELE_CONFIG_LINE))
+$(MAMELE_CONFIG): FORCE
+endif
+
+$(MAMELE_CONFIG):
+	$(call MKDIR,$(@D))
+ifeq (posix,$(SHELLTYPE))
+	@echo '$(MAMELE_CONFIG_LINE)' > "$@"
+else
+	@echo $(MAMELE_CONFIG_LINE)> "$@"
+endif
+
 ifneq ($(NEW_GIT_VERSION),$(OLD_GIT_VERSION))
 stale:
 
@@ -1703,10 +1724,28 @@ translation: $(GENDIR)/mame.pot
 	$(SILENT) find language -name "*.po" -print0 | xargs -0 -n 1 -I %% msgattrib --clear-fuzzy --empty %% -o %%
 
 
+# The normal desktop build writes the Genie project name plus any configuration suffix.
+# Override INSTALL_BINARY for custom output locations such as SEPARATE_BIN=1.
+INSTALL_TARGET_NAME = $(if $(strip $(SOURCES) $(SOURCEFILTER)),$(SUBTARGET_FULL),$(FULLTARGET))
+INSTALL_TARGET_SUFFIX = $(if $(filter debug,$(CONFIG)),d)$(if $(PROFILE),p)$(if $(filter windows,$(TARGETOS)),.exe)
+ifneq ($(SEPARATE_BIN),1)
+INSTALL_BINARY ?= $(INSTALL_TARGET_NAME)$(INSTALL_TARGET_SUFFIX)
+endif
+INSTALL_BINDIR ?= $(HOME)/bin
+INSTALL_LE_DATADIR ?= $(HOME)/.le
+
+.PHONY: install
 install: all
-	mkdir -p ~/bin
-	cp mame64 ~/bin
-	mkdir -p ~/.le
-	cp learning_environment/gameover_description.txt ~/.le
-	cp learning_environment/score_description.txt ~/.le
-	@echo Make sure you have ~/bin in your PATH
+ifeq ($(strip $(INSTALL_BINARY)),)
+	@echo "Set INSTALL_BINARY to the path of the executable produced by this build." >&2
+	@exit 1
+else
+	$(call MKDIR,$(INSTALL_BINDIR))
+	$(SILENT) cp "$(INSTALL_BINARY)" "$(INSTALL_BINDIR)/"
+ifeq ($(MAMELE_ENABLED),1)
+	$(call MKDIR,$(INSTALL_LE_DATADIR))
+	$(SILENT) cp learning_environment/gameover_description.txt learning_environment/score_description.txt \
+		"$(INSTALL_LE_DATADIR)/"
+endif
+	@echo "Make sure $(INSTALL_BINDIR) is in your PATH"
+endif

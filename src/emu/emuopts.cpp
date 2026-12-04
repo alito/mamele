@@ -14,6 +14,7 @@
 #include "drivenum.h"
 #include "hashfile.h"
 #include "main.h"
+#include "mameleconfig.h"
 #include "softlist_dev.h"
 
 // lib/util
@@ -227,6 +228,7 @@ const options_entry emu_options::s_option_entries[] =
 	{ OPTION_HTTP_PORT,                                  "8080",      core_options::option_type::INTEGER,    "HTTP server port" },
 	{ OPTION_HTTP_ROOT,                                  "web",       core_options::option_type::PATH,       "HTTP server document root" },
 
+#if MAMELE_ENABLED
 	// learning environment options
 	{ nullptr,                                nullptr,           core_options::option_type::HEADER,     "LEARNING ENVIRONMENT OPTIONS" },
 	{ OPTION_LE_USE,                          "0",               core_options::option_type::BOOLEAN, "enable learning environment" },
@@ -235,6 +237,7 @@ const options_entry emu_options::s_option_entries[] =
 	{ OPTION_LE_OPTIONS,                      "",                core_options::option_type::STRING, "options to pass to the learning environment" },
 	{ OPTION_LE_PLAYER,                       "1",               core_options::option_type::INTEGER, "player that learning environment plays as" },
 	{ OPTION_LE_DATA_PATH,                    ".",                core_options::option_type::STRING, "directory where gameover and score data is stored" },
+#endif
 
 	{ nullptr }
 };
