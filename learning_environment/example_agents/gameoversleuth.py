@@ -12,7 +12,7 @@ If you press 'w' as soon as the game is over, you should be able to extract a bi
 will work as a game over detector which you can then enter into ../gameover_description.txt
 
 Call with a command line like:
-mame -use_le -le_library python2binding.so -le_options gameoversleuth <romname>
+mame -use_le -le_library python3binding.so -le_options gameoversleuth <romname>
 """
 
 import os, sys, logging
@@ -160,6 +160,7 @@ class GameOverSleuth(object):
 
         self.memory_start_addresses = None
         self.initial_memory = None
+        self.initial_memory_frame = None
         self.ored_memory = [None] * self.frames
         self.anded_memory = [None] * self.frames
         self.game_over_snapshots = []
@@ -211,9 +212,13 @@ class GameOverSleuth(object):
                 # check through ored and anded memory
                 # if anything changed this late, it's likely to be relevant
 
-                frame = (start_frame + 1) % self.frames
-                for index in range(frame_count-1):
-                    previous_frame_index = (frame - 1) % self.frames
+                # Raw snapshots can predate the latest start key. The running masks begin
+                # there, so only compare pairs from that point onward, even after wraparound.
+                oldest_frame = self.update_count - frame_count
+                first_comparison = max(0, self.initial_memory_frame - oldest_frame)
+                for index in range(first_comparison, frame_count - 1):
+                    previous_frame_index = (start_frame + index) % self.frames
+                    frame = (previous_frame_index + 1) % self.frames
                     differences = different_bits(self.ored_memory[previous_frame_index], self.ored_memory[frame], self.memory_start_addresses)
                     differences = validate_differences(differences, self.game_over_snapshots, self.memory_start_addresses, True)
                     if differences:
@@ -223,10 +228,6 @@ class GameOverSleuth(object):
                     differences = validate_differences(differences, self.game_over_snapshots, self.memory_start_addresses, False)                    
                     if differences:
                         write_differences_to_filename(os.path.join(directory, 'diff_and_%s.txt' % index), differences)
-
-                    frame += 1
-                    if frame >= self.frames:
-                        frame = 0
 
             self.stdscr.addstr(0, 0, "Done")
             self.stdscr.refresh()
@@ -248,6 +249,7 @@ class GameOverSleuth(object):
             current = self.memory[current_frame_index]
             if current is not None:
                 self.initial_memory = current[:]
+                self.initial_memory_frame = self.update_count - 1
                 self.ored_memory[current_frame_index] = self.initial_memory[:]
                 self.anded_memory[current_frame_index] = self.initial_memory[:]
 

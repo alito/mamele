@@ -3,12 +3,12 @@ Helps to work out the location of the score in memory
 
 Pressing the 'w' key will write the memory contents and an image snapshot. You can then quit and run:
 
-python scorepicker.py -s <the_score_when_you_pressed_w> <the_memory_file_it_wrote_while_running>
+python3 scorepicker.py -s <the_score_when_you_pressed_w> <the_memory_file_it_wrote_while_running>
 
 Enter score locations into ../score_description.txt
 
 Call with a command line like:
-mame -use_le -le_library python2binding.so -le_options scorepicker <romname>
+mame -use_le -le_library python3binding.so -le_options scorepicker <romname>
 """
 
 import os, sys, logging
@@ -205,7 +205,8 @@ def find_score(args):
                 if position < 0:
                     break
                 if position % 2 == 0:
-                    print("%s%s (%s)" % (prefix, position / 2 + address_start, candidate))
+                    # Each byte occupies two characters in the memory dump.
+                    print("%s%s (%s)" % (prefix, position // 2 + address_start, candidate))
                 position += 1
 
 

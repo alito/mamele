@@ -3,7 +3,7 @@ Dummy controller that saves the images it receives to a directory. It also press
 This is just to help with debugging
 
 Call with a command line like:
-mame64 -use_le -le_library python3binding.so -le_options 'screenrecorder.py <directory_where_to_save_images>' <romname>
+mame -use_le -le_library python3binding.so -le_options 'screenrecorder.py <directory_where_to_save_images>' <romname>
 """
 
 import sys
@@ -73,10 +73,8 @@ class ScreenRecorder(object):
         self.game_over = False
         self.seen_memory = False
 
-        if args:
-            self.save_directory = Path(args[0])
-        else:
-            self.save_directory = None
+        # The binding passes the entire output directory as one string.
+        self.save_directory = Path(args) if args else None
 
     def start(self, game_name, width, height, buttons_used):
         """
