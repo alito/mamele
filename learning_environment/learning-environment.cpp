@@ -4,6 +4,8 @@ Interface between MAME and an agent playing the game.
 Keeps track of keypresses by the agent, and tells the agent what the
 screen looks like, what the current score is and whether the game is over.
 ***************************************************************************/
+#include <algorithm>
+#include <limits>
 #include <string>
 #include <iostream>
 #include <stdint.h>
@@ -63,6 +65,9 @@ static int frame_skip = 0;
 
 static le_score_memory_description score_memory_description;
 static le_gameover game_over;
+static address_space *score_space = nullptr;
+static address_space *game_over_space = nullptr;
+static address_space *ram_space = nullptr;
 
 static int g_player = 1;  // Which player we are playing as
 static bool g_initialised_input = false;
@@ -79,36 +84,82 @@ static le_memory_consumer le_consume_memory = NULL;
 
 
 
-/* 
-Copy number of bytes from address space address_space_name attached to cpu cpu starting at offset 
-address into destination 
-*/
-static inline void copy_from_memory (running_machine &machine, const string &cpu, 
-									int address, int number_of_bytes, u8 *destination)
+// Return a CPU's program space if MAME has installed one for the device.
+static address_space *program_space(device_t *device)
 {
-	cpu_device* p_cpu = machine.device<cpu_device>(cpu.c_str());
+	auto *cpu = dynamic_cast<cpu_device *>(device);
+	return cpu && cpu->has_space(AS_PROGRAM) ? &cpu->space(AS_PROGRAM) : nullptr;
+}
 
-	// We restrict ourselves to looking in the AS_PROGRAM memory space
-	address_space &space = p_cpu->space(AS_PROGRAM);
+// Resolve an explicitly configured CPU without substituting a different device.
+static address_space *configured_program_space(running_machine &machine, const string &tag, const char *purpose)
+{
+	address_space *space = program_space(machine.root_device().subdevice(tag));
+	if (!space) {
+		cerr << "Cannot read " << purpose << " for " << machine.system().name
+			<< ": CPU '" << tag << "' has no program space" << endl;
+	}
+	return space;
+}
 
-	// Copy			
-	for (int i=0; i<number_of_bytes; i++)
-	{
-		destination[i] = space.read_byte(address+i);
+// Read byte_count bytes into destination, ordered from lowest to highest CPU address.
+// The starting address is in the CPU's native units. The output buffer is always indexed in bytes.
+static void copy_from_memory(address_space &space, offs_t address, size_t byte_count, u8 *destination)
+{
+	// Use MAME's debugger-style read mode while sampling memory. For example, a read handler
+	// can check this flag to avoid acknowledging an interrupt just because we observed it.
+	// This gets automatically re-enabled when side_effects gets destroyed
+	auto side_effects = space.device().machine().disable_side_effects();
+
+	// A shift of zero means one address unit per byte. A positive shift means 2^shift units
+	// per byte, so a bit-addressed CPU (shift 3) reads address, address + 8, address + 16, and so on.
+	const int address_shift = space.addr_shift();
+	if (address_shift >= 0) {
+		for (size_t offset = 0; offset < byte_count; ++offset) {
+			destination[offset] = space.read_byte(address + space.byte_to_address(offs_t(offset)));
+		}
+		return;
+	}
+
+	// A negative shift means one address names multiple bytes. With shift -1, two adjacent
+	// byte offsets map to the same address. Read the whole word there and unpack both bytes.
+	const unsigned bytes_per_address = 1U << -address_shift;
+	while (byte_count) {
+		u64 value;
+		switch (bytes_per_address) {
+		case 2: value = space.read_word(address); break;
+		case 4: value = space.read_dword(address); break;
+		case 8: value = space.read_qword(address); break;
+		default: fatalerror("Unsupported learning environment memory address shift: %d\n", address_shift);
+		}
+
+		// A score or game-over field can end partway through a word. Copy only the requested
+		// bytes, starting at the lowest-addressed lane. A word of 0x1234 produces 34 12 on a
+		// little-endian CPU and 12 34 on a big-endian CPU, regardless of the host's byte order.
+		const unsigned bytes_to_copy = std::min<size_t>(bytes_per_address, byte_count);
+		for (unsigned lane = 0; lane < bytes_to_copy; ++lane) {
+			const unsigned shift = space.endianness() == ENDIANNESS_LITTLE ? lane : bytes_per_address - lane - 1;
+			*destination++ = u8(value >> (8 * shift));
+		}
+		byte_count -= bytes_to_copy;
+		++address;
 	}	
 }
 
 
 /* Read the current score */
-static int get_current_score(running_machine &machine) {
+static int get_current_score() {
 	int score = 0;
 
-	if (score_memory_description.encoding == LE_ENCODING_INVALID) return 0;
+	if (!score_space || !score_memory_description.number_of_bytes) return 0;
 
 	if (score_buffer == nullptr) {
 		score_buffer = (u8 *) malloc (score_memory_description.number_of_bytes);
+		if (!score_buffer) {
+			fatalerror("Could not allocate learning environment score buffer\n");
+		}
 	}
-	copy_from_memory (machine, score_memory_description.cpu, 
+	copy_from_memory (*score_space,
 					score_memory_description.address, 
 					score_memory_description.number_of_bytes, score_buffer);
 
@@ -138,15 +189,14 @@ static int get_current_score(running_machine &machine) {
 }
 
 /* Check if game is over */
-static bool is_game_over(running_machine &machine) {
-	if (game_over.cpu.empty()) {
+static bool is_game_over() {
+	if (!game_over_space) {
 		// We don't have a game over detector
 		return false;
 	}
 
 	u8 the_decider = 0;
-	copy_from_memory(machine, game_over.cpu, 
-					game_over.address, 1, &the_decider);
+	copy_from_memory(*game_over_space, game_over.address, 1, &the_decider);
 
 	// We only use 1 bit (game_over.bit) of the byte at that memory position to decide whether the game is over
 	// game_over.on tells us that when that bit is on the game is over. 
@@ -270,44 +320,77 @@ static void process_events(const running_machine &machine) {
 }
 
 
-static void extract_main_memory(running_machine &machine) {
-	/* 
-	Copy the main RAM 
-	*/
-
-	cpu_device* p_cpu = machine.device<cpu_device>("maincpu");
-
-	// We restrict ourselves to looking in the AS_PROGRAM memory space
-	address_space &space = p_cpu->space(AS_PROGRAM);
-				
-	if (memory == nullptr) {
-		// Initialise the structure that we use to transfer
-		le_memory_t * last_node = nullptr;
-		for (address_map_entry &entry : space.map()->m_entrylist) {
-			if ((entry.m_read.m_type == AMH_RAM) && (entry.m_write.m_type == AMH_RAM)) {
-				// Found a RAM section
-				le_memory_t * memory_node = (le_memory_t *) malloc(sizeof(le_memory_t));
-				memory_node->next = last_node;
-				memory_node->start = entry.m_addrstart;
-				memory_node->size = space.address_to_byte(entry.m_addrend - entry.m_addrstart + 1);
-				memory_node->content = (uint8_t *) malloc(memory_node->size);
-				last_node = memory_node;
-			}
+// Prefer the conventional main CPU tag, then look for another CPU with a program map.
+static address_space *find_ram_space(running_machine &machine)
+{
+	address_space *space = program_space(machine.root_device().subdevice("maincpu"));
+	if (space && space->map()) {
+		return space;
+	}
+	for (device_execute_interface &execution : execute_interface_enumerator(machine.root_device())) {
+		space = program_space(&execution.device());
+		if (space && space->map()) {
+			return space;
 		}
-		memory = last_node;
+	}
+	return nullptr;
+}
+
+// Set up memory observations on the first agent frame, once MAME has installed the CPU maps.
+// The chosen address spaces and RAM buffers are reused each frame and cleared at machine exit.
+static void initialise_memory(running_machine &machine)
+{
+	// Score and game-over definitions name specific CPUs. Cache each lookup so a missing
+	// CPU is reported once. A null space makes later reads report zero score or false game-over.
+	if (score_memory_description.encoding != LE_ENCODING_INVALID) {
+		score_space = configured_program_space(machine, score_memory_description.cpu, "score");
+	}
+	if (!game_over.cpu.empty()) {
+		game_over_space = configured_program_space(machine, game_over.cpu, "game-over state");
+	}
+	if (!le_consume_memory) return;
+
+	// The optional RAM dump has its own source. Prefer maincpu, then use the first CPU whose
+	// program space has a map. Without a map the callback receives an empty list of regions.
+	ram_space = find_ram_space(machine);
+	if (!ram_space) {
+		cerr << "Cannot dump RAM for " << machine.system().name << ": no CPU with a program map" << endl;
+		return;
 	}
 
-	le_memory_t *memory_node = memory;
+	// address_shift determines the granularity of the addresses specified by cpu.
+	// 0 means 1 byte
+	// positive numbers are the shifts in, eg 3 means one bit
+	// negative numbers mean every byte is not directly addressable. -1 is 16 bits at a time
+	const int address_shift = ram_space->addr_shift();
+	for (const address_map_entry &entry : ram_space->map()->m_entrylist) {
+		// Export ranges the map explicitly marks as RAM for both reads and writes.
+		if (entry.m_read.m_type != AMH_RAM || entry.m_write.m_type != AMH_RAM) continue;
 
-	while (memory_node != nullptr) {
-		uint8_t *target = memory_node->content;
-		offs_t end_address = memory_node->start + memory_node->size - 1;
-		for (offs_t byte_address = memory_node->start; byte_address <= end_address; ++byte_address)
-		{
-			*target++ = space.read_byte(byte_address);
+		// Map bounds include the first and last CPU addresses. For word-addressed memory,
+		// count addresses first, then multiply by the bytes per address. Using u64 before
+		// the shift avoids truncating a byte count larger than a native address can hold.
+		// For byte- and bit-addressed memory, convert both endpoints to byte offsets and
+		// add one to include the last byte. On a bit-addressed CPU, addresses 0..15 cover two bytes.
+		const u64 byte_count = address_shift < 0
+			? (u64(entry.m_addrend) - entry.m_addrstart + 1) << -address_shift
+			: u64(ram_space->address_to_byte_end(entry.m_addrend))
+				- ram_space->address_to_byte(entry.m_addrstart) + 1;
+
+		// The allocator takes size_t, but the agent ABI stores the size as unsigned long.
+		if (byte_count > std::numeric_limits<size_t>::max() || byte_count > std::numeric_limits<unsigned long>::max()) {
+			fatalerror("Learning environment RAM region is too large to dump\n");
 		}
-		memory_node = memory_node->next;
-	}					
+		auto *region = static_cast<le_memory_t *>(malloc(sizeof(le_memory_t)));
+		if (!region) fatalerror("Could not allocate learning environment RAM region\n");
+
+		// Keep the reported start in native CPU address units and store the length in bytes.
+		// Link the node before allocating its contents so exit cleanup can free a partial list.
+		*region = {entry.m_addrstart, static_cast<unsigned long>(byte_count), nullptr, memory};
+		memory = region;
+		region->content = static_cast<u8 *>(malloc(size_t(byte_count)));
+		if (!region->content) fatalerror("Could not allocate learning environment RAM buffer\n");
+	}
 }
 
 /*
@@ -411,6 +494,9 @@ void le_close_display (const running_machine &machine)
 	frame_buffer = {};
 	free(score_buffer);
 	score_buffer = nullptr;
+	score_space = nullptr;
+	game_over_space = nullptr;
+	ram_space = nullptr;
 	while (memory) {
 		le_memory_t *next = memory->next;
 		free(memory->content);
@@ -473,6 +559,7 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		}
 		frame_buffer.width = width;
 		frame_buffer.height = height;
+		initialise_memory(machine);
 	}
 
 	/* If we are meant to skip more frames, quit now */
@@ -501,15 +588,17 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		}
 	}
 
-	current_score = get_current_score(machine);
-	game_over = (is_game_over(machine) ? 1 : 0);
+	current_score = get_current_score();
+	game_over = (is_game_over() ? 1 : 0);
 
 	// Update the agent with the score, whether it's game over and a copy of what the screen looks like
 	if (le_update_state) frame_skip = (*le_update_state)(current_score, game_over, &frame_buffer);
 
 	// If they are interested in the main memory, make a copy and send it to them
 	if (le_consume_memory) {
-		extract_main_memory(machine);
+		for (le_memory_t *region = memory; region; region = region->next) {
+			copy_from_memory(*ram_space, offs_t(region->start), region->size, region->content);
+		}
 		le_consume_memory(memory);
 	}
 
