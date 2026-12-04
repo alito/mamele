@@ -17,7 +17,7 @@ galaxian:
 @:maincpu:program:16546:3:hexreadable
 
 puckmanb:
-@:maincpu:program:20096:4 hexreadable
+@:maincpu:program:20096:4:hexreadable
 
 circus:
 ripcord:
