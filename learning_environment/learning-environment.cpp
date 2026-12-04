@@ -224,7 +224,6 @@ static void initialise_button_codes(running_machine &machine) {
 	ioport_manager &ioport = machine.ioport();
 
 	for (int player=0; player < MAX_PLAYER; player++) {
-		initialise_button_code(player, LE_BUTTON_INDEX_COIN, ioport.type_seq(IPT_COIN1, player));
 		initialise_button_code(player, LE_BUTTON_INDEX_PLAYER_START, ioport.type_seq(IPT_START, player));
 
 		initialise_button_code(player, LE_BUTTON_INDEX_UP, ioport.type_seq(IPT_JOYSTICK_UP, player));
@@ -289,13 +288,42 @@ static void initialise_buttons_used(running_machine &machine) {
 }
 
 
+// Coin slot numbers belong to the cabinet. Prefer the slot matching the selected player
+// and fall back to the lowest enabled, mapped slot for games with a shared coin input.
+static input_code find_coin_code(running_machine &machine, int player)
+{
+	const ioport_type preferred_slot = ioport_type(IPT_COIN1 + player);
+	ioport_type fallback_slot = IPT_UNKNOWN;
+	input_code fallback_code = NO_CODE;
+	for (const auto &port : machine.ioport().ports()) {
+		for (const ioport_field &field : port.second->fields()) {
+			const ioport_type slot = field.type();
+			if (slot < IPT_COIN1 || slot > IPT_COIN12 || !field.enabled()) continue;
+
+			const input_seq &sequence = field.seq(SEQ_TYPE_STANDARD);
+			if (!sequence.is_valid() || sequence[0].item_class() != ITEM_CLASS_SWITCH) continue;
+			if (slot == preferred_slot) return sequence[0];
+			if (fallback_code == NO_CODE || slot < fallback_slot) {
+				fallback_slot = slot;
+				fallback_code = sequence[0];
+			}
+		}
+	}
+	return fallback_code;
+}
+
+// Build the selected player's input codes and tell the agent which actions are available.
 static void initialise_input(running_machine &machine) {
 	initialise_button_codes(machine);
+	initialise_buttons_used(machine);
+	const int player = g_player - 1;
+	const input_code coin_code = find_coin_code(machine, player);
+	button_codes[player][LE_BUTTON_INDEX_COIN] = coin_code;
+	used_buttons[player][LE_BUTTON_INDEX_COIN] = coin_code != NO_CODE;
 	for (int i = 0; i < LE_TOTAL_BUTTONS; i++) state.button[i].state = 0;
 	for (int i = 0; i < LE_TOTAL_BUTTONS; i++) {
-		state.button[i].code = button_codes[g_player - 1][i];
+		state.button[i].code = button_codes[player][i];
 	}
-	initialise_buttons_used(machine);	
 }
 
 static void process_events(const running_machine &machine) {
@@ -622,8 +650,8 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 /* This gets called from MAME code to check whether we are pressing these buttons */
 s32 le_get_input_code_value(input_code code) {
 	for (int index=0; index < LE_TOTAL_BUTTONS; index++) {
-		if (state.button[index].code == code) {
-			return state.button[index].state;
+		if (state.button[index].code == code && state.button[index].state) {
+			return 1;
 		}
 	}
 	return 0;

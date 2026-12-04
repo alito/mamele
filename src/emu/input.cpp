@@ -624,6 +624,10 @@ s32 input_manager::code_value(input_code code)
 {
 	auto profile = g_profiler.start(PROFILER_INPUT);
 
+	// Check the original switch code before resolving physical devices.
+	if (m_learning_environment_enabled && code.item_class() == ITEM_CLASS_SWITCH && le_get_input_code_value(code))
+		return 1;
+
 	// return 0 for any invalid devices
 	input_device *const device = device_from_code(code);
 	if (!device)
@@ -675,9 +679,6 @@ s32 input_manager::code_value(input_code code)
 			}
 		}
 	}
-
-	if ((!result) && (m_learning_environment_enabled))
-		result = (le_get_input_code_value(code) != 0);
 
 	return result;
 }
