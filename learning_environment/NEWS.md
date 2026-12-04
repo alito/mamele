@@ -1,3 +1,10 @@
+2026-12-05 - v4.6.289
+---------------------
+
+* Fix gameoversleuth to only compare from the latest time s was pressed
+* Other small tool fixes
+
+
 2026-12-04 - v4.5.289
 ---------------------
 
