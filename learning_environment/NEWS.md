@@ -1,3 +1,15 @@
+2026-12-04 - v4.5.289
+---------------------
+
+* Update to MAME 0289
+* Cleaned up a bunch of stuff picked up by Sol 6.2 (and fixed by Sol 6.2):
+** It'll now work with machines where the memory is not byte-addressable (eg word-addressable or bit-addressable)
+** When resetting a game, the previous stored keypresses were still being pressed as the game reset. Fixed.
+** Player 2 can now insert coins in more games
+** Small memory leak fixed
+** Crashes and buffer overflows in corner cases were fixed
+
+
 2025-04-27 - v4.4.276
 ---------------------
 
