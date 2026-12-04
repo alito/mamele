@@ -516,10 +516,14 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 	// Ask the agent for the next keypresses
 	process_events(machine);
 
-	// Check with the agent we should be resetting the machine
+	// Check with the agent whether we should be resetting the machine
 	if ((le_check_reset) && (le_check_reset())) {
-		machine.schedule_soft_reset();
+		// Release the agent's buttons while input polling is paused during startup.
+		for (Button &button : state.button) {
+			button.state = 0;
+		}
 		wait_frames = WAIT_FRAMES;
+		machine.schedule_soft_reset();
 	}
 
 	return;
