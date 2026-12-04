@@ -109,51 +109,41 @@ static int update_state(int current_score, int game_over, const le_frame_buffer 
 	return frame_skip;
 }
 
+/* Read a complete set of button states from the Python agent. */
 static le_actions get_actions(void) {
-	le_actions actions;
-	PyObject *p_args, *p_value;
-	int index;
+	le_actions actions = {0};
+	if (!p_get_actions_func) return actions;
 
-	if (p_get_actions_func) {
-		p_args = Py_BuildValue("()");
-		p_value = PyObject_CallObject(p_get_actions_func, p_args);
-		Py_DECREF(p_args);
-		if (p_value != NULL) {
-			PyObject *item;
-			/* python list to C array code stolen from http://mail.python.org/pipermail/tutor/1999-November/000758.html */
-			int arrsize, newstate;
-
-			/* how many elements are in the Python object */
-			arrsize = PyObject_Length(p_value);
-			if (arrsize != LE_TOTAL_BUTTONS) {
-				fprintf(stderr,"not the right number of buttons");
-			} else {
-				/* create a dynamic C array of integers */
-				for (index = 0; index < arrsize; index++) {
-					/* get the element from the list/tuple */
-					item = PySequence_GetItem(p_value, index);
-					/* we should check that item != NULL here */
-					/* and make sure that it is a Python integer (but we don't) */
-					/* assign to the C array */
-					newstate = PyLong_AsLong(item);
-					actions.buttons[index] = newstate;
-				}
-			}
-			Py_DECREF(p_value);
-		} else {
-			/* Something went wrong. Bail out */
-			fprintf(stderr, "Something went wrong calling the Python-side of get_actions. Bailing\n");
-			PyErr_Print();					
-			Py_Finalize();
-			exit(1);			
-		}
-	} else {
-		// Return zeros for all buttons if we don't have a useful function
-		for (index = 0; index < LE_TOTAL_BUTTONS; index++) {
-			actions.buttons[index] = 0;
-		}
+	PyObject *result = PyObject_CallObject(p_get_actions_func, NULL);
+	if (!result) {
+		fprintf(stderr, "Something went wrong calling the Python-side of get_actions. Bailing\n");
+		PyErr_Print();
+		Py_Finalize();
+		exit(1);
 	}
+
+	if (PySequence_Size(result) != LE_TOTAL_BUTTONS) goto invalid_actions;
+	for (int index = 0; index < LE_TOTAL_BUTTONS; ++index) {
+		PyObject *item = PySequence_GetItem(result, index);
+		if (!item) goto invalid_actions;
+
+		/* Button values are digital. Even an integer outside the range of long can be pressed. */
+		int overflow;
+		long value = PyLong_AsLongAndOverflow(item, &overflow);
+		Py_DECREF(item);
+		if (value == -1 && PyErr_Occurred()) goto invalid_actions;
+		actions.buttons[index] = overflow != 0 || value != 0;
+	}
+	Py_DECREF(result);
 	return actions;
+
+invalid_actions:
+	/* Discard partial results and clear errors from length, indexing, or integer conversion. */
+	PyErr_Clear();
+	Py_DECREF(result);
+	fprintf(stderr, "Python get_actions must return %d integer button states. Releasing all buttons.\n",
+		LE_TOTAL_BUTTONS);
+	return (le_actions){0};
 }
 
 static int check_reset(void) {
