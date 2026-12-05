@@ -1,3 +1,10 @@
+2026-12-05 - v4.7.289
+---------------------
+
+* Optimise away the creation of bitmaps on frames that are skipped by the agent
+* Make the view of the bitmap that Python agents get writable
+
+
 2026-12-05 - v4.6.289
 ---------------------
 
