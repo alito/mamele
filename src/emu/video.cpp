@@ -259,9 +259,10 @@ void video_manager::frame_update(bool from_debugger)
 	machine().osd().input_update(false);
 
 	if (m_learning_environment_enabled) {
-		/* create the bitmap */
-		create_snapshot_bitmap(nullptr);
-		le_update_display(machine(), m_snap_bitmap);
+		le_update_display(*this, [](video_manager &video) -> const bitmap_rgb32 & {
+			video.create_snapshot_bitmap(nullptr);
+			return video.m_snap_bitmap;
+		});
 	}
 
 	emulator_info::periodic_check();

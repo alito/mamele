@@ -539,15 +539,12 @@ void le_close_display (const running_machine &machine)
 }
 
 
-/* invoked by main MAME code to update bitmap into screen */
-void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
+/* Advance the agent one frame, rendering its snapshot only when it is due. */
+void le_update_display(video_manager &video, le_snapshot_renderer render_snapshot)
 {
 	int current_score;
 	int game_over;
 	le_game_info game_info;
-
-	const s32 width = bitmap.width();
-	const s32 height = bitmap.height();
 
 	// machine isn't properly initialised in mame the first few times this is called
 	if (wait_frames > 0) {
@@ -555,6 +552,17 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		return;
 	}
 
+	running_machine &machine = video.machine();
+	if (frame_skip > 0) {
+		// Keep polling for keypresses while skipping the snapshot and observation callbacks.
+		--frame_skip;
+		process_events(machine);
+		return;
+	}
+
+	const bitmap_rgb32 &bitmap = render_snapshot(video);
+	const s32 width = bitmap.width();
+	const s32 height = bitmap.height();
 
 	// Initialise the input codes that we'll send to MAME 
 	if (!g_initialised_input) {
@@ -588,13 +596,6 @@ void le_update_display(running_machine &machine, const bitmap_rgb32 &bitmap)
 		frame_buffer.width = width;
 		frame_buffer.height = height;
 		initialise_memory(machine);
-	}
-
-	/* If we are meant to skip more frames, quit now */
-	if (--frame_skip >= 0) {
-		// But poll for what keys to press anyway
-		process_events(machine);
-		return;
 	}
 
 	if (width != frame_buffer.width || height != frame_buffer.height) {
