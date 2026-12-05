@@ -65,10 +65,11 @@ The format of the bitmap passed to the agent is BGRA (although this
 will probably be run-time selectable in the future).  That is, one
 unsigned byte for the blue, green, red and alpha values of each pixel
 in turn.  The alpha channel can be ignored since it will always be
-255. In the python bindings, this is passed as a memoryview.  Look at
-scorepicker.py to find out how to convert it into a more usual image format
-through PIL. Note that the memoryview is only valid through the duration 
-of the update call. If you want to keep it you should make a copy of it
+255. The Python bindings pass the frame as a writable `memoryview`, so you
+can edit its pixels in place during the update callback. MAMELE reuses the
+buffer, so use `bytearray(video_frame)` if you want to keep an editable
+copy after the callback returns. See `scorepicker.py` for an example of
+converting the frame with PIL.
 
 The format of the memory dumped is as a linked list of le_memory_t structs (see 
 learning-environment-common.h). In Python, this gets translated to a list of 

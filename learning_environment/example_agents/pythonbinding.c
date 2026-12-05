@@ -85,7 +85,7 @@ static int update_state(int current_score, int game_over, const le_frame_buffer 
 			frame_byte_length = frame_buffer->width * frame_buffer->height * 4;
 		}		
 
-		p_buffer = PyMemoryView_FromMemory((char *) (frame_buffer->buffer), frame_byte_length, PyBUF_READ);
+		p_buffer = PyMemoryView_FromMemory((char *) (frame_buffer->buffer), frame_byte_length, PyBUF_WRITE);
 		p_args = Py_BuildValue("(iOO)", current_score, (game_over ? Py_True : Py_False), p_buffer);
 
 		if (p_args == NULL) {
